@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RAG Support Client</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 650px;
+      margin: 3rem auto;
+      padding: 0 1rem;
+      background: #f9fafb;
+      color: #111827;
+    }
+    h2 {
+      margin-bottom: 0.25rem;
+    }
+    .meta-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      font-size: 0.85rem;
+      color: #6b7280;
+      margin-bottom: 1rem;
+      font-family: monospace;
+    }
+    select {
+      padding: 0.35rem 0.5rem;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      background: #fff;
+      font-family: inherit;
+      font-size: 0.85rem;
+      color: #111827;
+    }
+    textarea {
+      width: 100%;
+      height: 110px;
+      padding: 0.75rem;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      font-size: 1rem;
+      font-family: inherit;
+      box-sizing: border-box;
+      resize: vertical;
+    }
+    button {
+      margin-top: 0.75rem;
+      padding: 0.65rem 1.4rem;
+      font-size: 1rem;
+      font-weight: 600;
+      color: #fff;
+      background: #2563eb;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #1d4ed8;
+    }
+    button:disabled {
+      background: #93c5fd;
+      cursor: not-allowed;
+    }
+    #answer {
+      margin-top: 1.5rem;
+      padding: 1rem;
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      min-height: 80px;
+      white-space: pre-wrap;
+      line-height: 1.5;
+    }
+    #answer a {
+      color: #2563eb;
+      font-weight: 600;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <h2>Enterprise Support Assistant</h2>
+  
+  <div class="meta-bar">
+    <div>Session ID: <span id="sessionDisplay"></span></div>
+    <div>
+      <label for="modelSelect">Model:</label>
+      <select id="modelSelect" disabled>
+        <option value="">Loading models...</option>
+      </select>
+    </div>
+  </div>
+
+  <textarea id="question" placeholder="Type your question here... (e.g., Q3 sales)"></textarea>
+  <br>
+  <button id="submitBtn" onclick="sendQuestion()" disabled>Submit</button>
+  <div id="answer">Your answer will appear here...</div>
+
+  <script>
+    // Toggle between Direct Ollama and your Proxy by changing ONLY this line:
+    // const BASE_URL = "http://localhost:11434/v1";
+    const BASE_URL = "http://localhost:8082/v1";
+    const FALLBACK_MODEL = "11111111111111111111qwen2.5:0.5b";
+
+    let sessionId = sessionStorage.getItem("rag_session_id");
+    if (!sessionId) {
+      sessionId = "web-" + Math.random().toString(36).substring(2, 10);
+      sessionStorage.setItem("rag_session_id", sessionId);
+    }
+    document.getElementById("sessionDisplay").textContent = sessionId;
+
+    // Fetch available models on startup
+    async function loadModels() {
+      const modelSelect = document.getElementById("modelSelect");
+      const submitBtn = document.getElementById("submitBtn");
+
+      try {
+        const response = await fetch(`${BASE_URL}/models`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        
+        const payload = await response.json();
+        const models = payload.data || [];
+
+        modelSelect.innerHTML = "";
+        
+        if (models.length === 0) {
+          throw new Error("No models returned");
+        }
+
+        models.forEach((m) => {
+          const option = document.createElement("option");
+          option.value = m.id;
+          option.textContent = m.id;
+          modelSelect.appendChild(option);
+        });
+      } catch (err) {
+        console.warn("Failed to fetch /v1/models, using fallback:", err);
+        modelSelect.innerHTML = `<option value="${FALLBACK_MODEL}">${FALLBACK_MODEL} (fallback)</option>`;
+      } finally {
+        modelSelect.disabled = false;
+        submitBtn.disabled = false;
+      }
+    }
+
+    function formatTextWithLinks(text) {
+      const escaped = text
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+      return escaped.replace(
+        /(https?:\/\/[^\s]+)/g,
+        '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>'
+      );
+    }
+
+    async function sendQuestion() {
+      const questionEl = document.getElementById("question");
+      const answerEl = document.getElementById("answer");
+      const submitBtn = document.getElementById("submitBtn");
+      const selectedModel = document.getElementById("modelSelect").value;
+      const message = questionEl.value.trim();
+
+      if (!message || !selectedModel) return;
+
+      submitBtn.disabled = true;
+      answerEl.textContent = "Thinking...";
+
+      try {
+        const response = await fetch(`${BASE_URL}/chat/completions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: selectedModel,
+            user: sessionId,
+            stream: false,
+            messages: [
+              { role: "user", content: message }
+            ]
+          })
+        });
+
+        if (!response.ok) {
+          throw new Error(`Server error: ${response.status}`);
+        }
+
+        const data = await response.json();
+        const reply = data.choices[0].message.content;
+        answerEl.innerHTML = formatTextWithLinks(reply);
+      } catch (err) {
+        answerEl.textContent = "Error: " + err.message;
+      } finally {
+        submitBtn.disabled = false;
+      }
+    }
+
+    // Initialize model list when page loads
+    window.addEventListener("DOMContentLoaded", loadModels);
+  </script>
+</body>
+</html>

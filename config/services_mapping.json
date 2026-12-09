@@ -1,0 +1,26 @@
+{
+  "sales": {
+    "service": "sales_analyzer",
+    "authenticator": "simple"
+  },
+  "command": {
+    "service": "command_server",
+    "authenticator": "keycloak"
+  },
+  "rag_search": {
+    "service": "search_engine",
+    "authenticator": "simple"
+  },
+  "sql_read": {
+    "service": "db",
+    "authenticator": null
+  },
+  "sql_write": {
+    "service": "db",
+    "authenticator": "simple"
+  },
+  "general_chat": {
+    "service": null,
+    "authenticator": null
+  }
+}

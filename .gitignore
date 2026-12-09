@@ -1,0 +1,24 @@
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyc
+
+# Local configuration and secrets
+.env
+.env.*
+!config/.env.example
+config/.env
+*.pem
+*.key
+
+# Local runtime files
+*.log
+*.pid
+
+# IDE
+.vscode/
+
+# Large local model artifact (not suitable for a normal GitHub repository)
+e5-small-onnx-int8/

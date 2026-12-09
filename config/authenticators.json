@@ -1,0 +1,4 @@
+{
+	"simple": "http://localhost:8085/login",
+	"keycloak": "http://localhost:8081/login"
+}

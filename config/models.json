@@ -1,0 +1,23 @@
+{
+  "object": "list",
+  "data": [
+	{
+      "id": "qwen2.5:0.5b",
+      "object": "model",
+      "created": 1721692801,
+      "owned_by": "local"
+    },
+    {
+      "id": "gpt-4o",
+      "object": "model",
+      "created": 1715367049,
+      "owned_by": "openai"
+    },
+    {
+      "id": "llama-3.1-8b-instruct",
+      "object": "model",
+      "created": 1721692800,
+      "owned_by": "local"
+    }
+  ]
+}

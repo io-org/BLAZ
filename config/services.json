@@ -1,0 +1,7 @@
+{
+    "sales_analyzer": "http://localhost:9000/webhooks/sales",
+    "command_server": "http://localhost:9001/webhooks/command",
+    "search_engine": "http://localhost:9002/webhooks/search",
+    "db": "http://localhost:9003/webhooks/mutate",
+    "chat": "http://localhost:9004/webhooks/chat"
+}

@@ -1,0 +1,202 @@
+{
+	"type": "json_schema",
+	"json_schema": {
+		"name": "simple_sql_router",
+		"strict": true,
+		"schema": {
+			"type": "object",
+			"properties": {
+				"response_mode": {
+					"type": "string",
+					"enum": [
+						"final",
+						"rag"
+					],
+					"description": "Use 'final' if the user simply asks to output/display data or perform an action. Use 'rag' if the user asks to analyze, compare, explain, or draw conclusions based on data."
+				},
+				"tags": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"enum": [
+							"billing",
+							"analytics",
+							"support",
+							"inventory",
+							"urgent"
+						]
+					},
+					"title": "Relevant keywords or categories for the user query.",
+					"description": "Select zero or more tags from the allowed list that apply to the user query."
+				},
+				"decision": {
+					"anyOf": [
+						{
+							"type": "object",
+							"title": "Sales query",
+							"properties": {
+								"route": {
+									"type": "string",
+									"enum": [
+										"sales"
+									]
+								},
+								"total": {
+									"type": [
+										"integer",
+										"null"
+									]
+								}
+							},
+							"required": [
+								"route",
+								"total"
+							],
+							"additionalProperties": false
+						},
+						{
+							"type": "object",
+							"title": "Command query",
+							"properties": {
+								"route": {
+									"type": "string",
+									"enum": [
+										"command"
+									]
+								},
+								"command": {
+									"type": [
+										"string",
+										"null"
+									]
+								}
+							},
+							"required": [
+								"route",
+								"command"
+							],
+							"additionalProperties": false
+						},
+						{
+							"type": "object",
+							"title": "db_read",
+							"properties": {
+								"route": {
+									"type": "string",
+									"enum": [
+										"sql_read"
+									]
+								},
+								"table": {
+									"type": "string",
+									"enum": [
+										"orders",
+										"customers",
+										"products"
+									]
+								},
+								"columns": {
+									"type": "array",
+									"items": {
+										"type": "string"
+									}
+								},
+								"where_clause": {
+									"type": [
+										"string",
+										"null"
+									]
+								},
+								"limit": {
+									"type": [
+										"integer",
+										"null"
+									]
+								}
+							},
+							"required": [
+								"route",
+								"table",
+								"columns",
+								"where_clause",
+								"limit"
+							],
+							"additionalProperties": false
+						},
+						{
+							"type": "object",
+							"title": "db_write",
+							"properties": {
+								"route": {
+									"type": "string",
+									"enum": [
+										"sql_write"
+									]
+								},
+								"action": {
+									"type": "string",
+									"enum": [
+										"INSERT",
+										"UPDATE",
+										"DELETE"
+									]
+								},
+								"table": {
+									"type": "string",
+									"enum": [
+										"orders",
+										"customers",
+										"products"
+									]
+								},
+								"record_id": {
+									"type": [
+										"string",
+										"null"
+									]
+								},
+								"values_json": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"route",
+								"action",
+								"table",
+								"record_id",
+								"values_json"
+							],
+							"additionalProperties": false
+						},
+						{
+							"type": "object",
+							"title": "GeneralChatIntent",
+							"properties": {
+								"route": {
+									"type": "string",
+									"enum": [
+										"general_chat"
+									]
+								},
+								"reply_prompt": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"route",
+								"reply_prompt"
+							],
+							"additionalProperties": false
+						}
+					]
+				}
+			},
+			"required": [
+				"response_mode",
+				"tags",
+				"decision"
+			],
+			"additionalProperties": false
+		}
+	}
+}
