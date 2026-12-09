@@ -9,13 +9,12 @@ from typing import Any, AsyncGenerator, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import httpx
+from dotenv import load_dotenv
 from fastapi import APIRouter, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel
-
-from dotenv import load_dotenv
 from omegaconf import OmegaConf
+from pydantic import BaseModel
 
 # Load .env variables into os.environ before OmegaConf resolves them
 load_dotenv("config/.env")
@@ -54,7 +53,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger("rag-proxy")
 
-
 # ---------------------------------------------------------------------------
 # In-Memory Storage (Replace with Redis in production)
 # Keyed by "{session_id}::{auth_scope}" so multiple auth portals don't collide
@@ -87,7 +85,6 @@ app.add_middleware(
 # ---------------------------------------------------------------------------
 # Ingress Routing Configuration & Multi-Provider Resolution
 # ---------------------------------------------------------------------------
-
 AVAILABLE_MODELS: List[str] = [
     m["id"] for m in MODELS_LIST_RESPONSE.get("data", []) if "id" in m
 ]
@@ -95,7 +92,6 @@ if not AVAILABLE_MODELS:
     raise ValueError("config/models.json must contain at least one model with an 'id'.")
 
 ALLOWED_MODEL_IDS: Set[str] = set(AVAILABLE_MODELS)
-
 if ROUTER_MODEL not in ALLOWED_MODEL_IDS:
     raise ValueError(
         f"router_model_id '{ROUTER_MODEL}' from config/config.json is not defined in config/models.json"
@@ -112,19 +108,15 @@ for m in MODELS_LIST_RESPONSE.get("data", []):
         raise ValueError(
             f"Model '{model_id}' references unknown provider '{owner}' not found in config/providers.json"
         )
-
     provider_cfg = PROVIDERS[owner]
     provider_url = provider_cfg.get("url")
     if not provider_url:
         raise ValueError(f"Provider '{owner}' in config/providers.json is missing 'url'.")
-
     api_key_env = provider_cfg.get("api_key_env")
     api_key = os.getenv(api_key_env, "") if api_key_env else ""
-
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-
     MODEL_PROVIDERS[model_id] = {
         "provider": owner,
         "url": provider_url,
@@ -155,10 +147,11 @@ for route, cfg in SERVICES_MAP.items():
 
 
 def build_router_system_prompt() -> str:
-    """Builds a clean stateless system prompt with route-to-service mappings."""
+    """Builds a clean stateless system prompt with route-to-service mappings (excluding '@bot')."""
     route_descriptions = {
         route: (cfg.get("service") or "direct_llm")
         for route, cfg in SERVICES_MAP.items()
+        if route != "@bot"
     }
     return (
         f"{SYSTEM_PROMPT.strip()}\n"
@@ -237,7 +230,6 @@ def resolve_bearer_header(
             "undefined",
         ):
             return incoming_auth_header
-
     stored_token = get_valid_access_token(session_id, route)
     logger.info(
         "Session %s (route=%s) stored_token found: %s",
@@ -281,20 +273,17 @@ def verify_webhook_signature(
         raise HTTPException(
             status_code=401, detail="Invalid X-Webhook-Timestamp format."
         )
-
     now = int(time.time())
     if abs(now - webhook_ts) > WEBHOOK_MAX_AGE_SECONDS:
         raise HTTPException(
             status_code=401, detail="Webhook timestamp expired (replay rejected)."
         )
-
     signed_payload = f"{timestamp_header}.".encode("utf-8") + raw_body
     expected_sig = hmac.new(
         WEBHOOK_SECRET.encode("utf-8"),
         signed_payload,
         hashlib.sha256,
     ).hexdigest()
-
     if not hmac.compare_digest(expected_sig, signature_header):
         raise HTTPException(status_code=401, detail="Invalid webhook signature.")
 
@@ -385,16 +374,14 @@ async def dispatch_to_webhook(
     decision = enriched_payload.get("decision", {})
     route = decision.get("route")
     webhook_url = enriched_payload.get("metadata", {}).get("target_webhook")
-
     if not webhook_url:
         raise HTTPException(
-            status_code=400, detail=f"Unsupported or unconfigured webhook for route: {route}"
+            status_code=400,
+            detail=f"Unsupported or unconfigured webhook for route: {route}",
         )
-
     headers: Dict[str, str] = {}
     if auth_header:
         headers["Authorization"] = auth_header
-
     logger.info(
         "Dispatching route=%s to webhook=%s (auth_propagated=%s)",
         route,
@@ -480,15 +467,14 @@ async def generate_direct_llm_response(
         "messages": messages,
         "stream": stream,
     }
-
     logger.info(
         "Direct LLM call -> model=%s provider=%s url=%s",
         model,
         MODEL_PROVIDERS[model]["provider"],
         provider_url,
     )
-
     if stream:
+
         async def sse_generator() -> AsyncGenerator[str, None]:
             async with httpx.AsyncClient(timeout=120.0) as client:
                 async with client.stream(
@@ -528,15 +514,14 @@ async def generate_rag_response(
         "messages": rag_messages,
         "stream": stream,
     }
-
     logger.info(
         "RAG synthesis call -> model=%s provider=%s url=%s",
         model,
         MODEL_PROVIDERS[model]["provider"],
         provider_url,
     )
-
     if stream:
+
         async def sse_generator() -> AsyncGenerator[str, None]:
             async with httpx.AsyncClient(timeout=120.0) as client:
                 async with client.stream(
@@ -574,7 +559,6 @@ async def openai_chat_completions(
             status_code=400,
             detail="Missing required field 'model' in request payload.",
         )
-
     if requested_model not in ALLOWED_MODEL_IDS:
         raise HTTPException(
             status_code=400,
@@ -583,28 +567,50 @@ async def openai_chat_completions(
 
     session_id = resolve_session_id(body, x_session_id, authorization)
 
-    # 1. Classify route & response_mode using configured ROUTER_MODEL
-    router_url, router_headers = get_provider_target(ROUTER_MODEL)
-    system_prompt = build_router_system_prompt()
-    augmented_messages = [{"role": "system", "content": system_prompt}, *messages]
+    # 1. Route any '/' message directly to "@bot"; otherwise classify via ROUTER_MODEL
+    last_content = messages[-1].get("content", "") if messages else ""
+    is_bot_command = (
+        bool(messages)
+        and messages[-1].get("role") == "user"
+        and isinstance(last_content, str)
+        and last_content.strip().startswith("/")
+    )
 
-    forward_payload = {
-        **body,
-        "model": ROUTER_MODEL,
-        "messages": augmented_messages,
-        "stream": False,
-        "response_format": ROUTER_RESPONSE_FORMAT,
-    }
+    if is_bot_command:
+        if "@bot" not in SERVICES_MAP:
+            raise HTTPException(
+                status_code=500,
+                detail="Bot command received, but '@bot' is not configured in services_mapping.json.",
+            )
+        decision_payload = {
+            "decision": {
+                "route": "@bot",
+                "query": last_content.strip(),
+            },
+            "response_mode": "final",
+        }
+    else:
+        router_url, router_headers = get_provider_target(ROUTER_MODEL)
+        system_prompt = build_router_system_prompt()
+        augmented_messages = [{"role": "system", "content": system_prompt}, *messages]
+        forward_payload = {
+            **body,
+            "model": ROUTER_MODEL,
+            "messages": augmented_messages,
+            "stream": False,
+            "response_format": ROUTER_RESPONSE_FORMAT,
+        }
 
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        llm_provider_resp = await client.post(
-            router_url, json=forward_payload, headers=router_headers
-        )
-        llm_provider_resp.raise_for_status()
-        llm_provider_data = llm_provider_resp.json()
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            llm_provider_resp = await client.post(
+                router_url, json=forward_payload, headers=router_headers
+            )
+            llm_provider_resp.raise_for_status()
+            llm_provider_data = llm_provider_resp.json()
 
-    raw_decision = llm_provider_data["choices"][0]["message"]["content"]
-    decision_payload = json.loads(raw_decision)
+        raw_decision = llm_provider_data["choices"][0]["message"]["content"]
+        decision_payload = json.loads(raw_decision)
+
     route = decision_payload.get("decision", {}).get("route")
     response_mode = decision_payload.get("response_mode", "final")
 

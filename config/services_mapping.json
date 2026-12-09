@@ -22,5 +22,9 @@
   "general_chat": {
     "service": null,
     "authenticator": null
+  },
+  "@bot": {
+    "service": "bot_webhook_service",
+    "authenticator": "simple"
   }
 }
