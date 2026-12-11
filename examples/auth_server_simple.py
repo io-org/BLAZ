@@ -346,5 +346,5 @@ async def login_submit(
 if __name__ == "__main__":
     import uvicorn
 
-    port = int(os.getenv("PORT", 8085))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    port = 8085
+    uvicorn.run(app, host="localhost", port=port)

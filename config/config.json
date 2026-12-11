@@ -1,5 +1,5 @@
 {
-  "host": "${oc.env:HOST,0.0.0.0}",
+  "host": "${oc.env:HOST,localhost}",
   "port": "${oc.env:PORT,8082}",
   "router_model_id": "${oc.env:ROUTER_MODEL_ID,qwen2.5:0.5b}",
   "router_system_prompt": "${oc.env:ROUTER_SYSTEM_PROMPT,You are a stateless API ingress router. Classify the user request into one of the allowed routes and extract structured fields strictly following the provided JSON schema. Do not invent missing data.}",

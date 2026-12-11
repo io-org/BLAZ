@@ -1,6 +1,6 @@
 # AI Router Services
 
-A Python-based AI routing project with authentication, webhook, and RAG service components.
+BLAZ: A security-first AI orchestrator where verified users, bots, and models play in sync—enforcing auth, strict JSON schemas, and RAG to execute safe microservice actions.
 
 ## Components
 
