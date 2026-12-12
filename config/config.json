@@ -2,6 +2,9 @@
   "host": "${oc.env:HOST,localhost}",
   "port": "${oc.env:PORT,8082}",
   "router_model_id": "${oc.env:ROUTER_MODEL_ID,qwen2.5:0.5b}",
+  "semantic_router_enabled": "${oc.env:SEMANTIC_ROUTER_ENABLED,true}",
+  "semantic_router_threshold": "${oc.env:SEMANTIC_ROUTER_THRESHOLD,0.65}",
+  "semantic_router_model_id": "${oc.env:SEMANTIC_ROUTER_MODEL_ID,qwen3-embedding:0.6b}",
   "router_system_prompt": "${oc.env:ROUTER_SYSTEM_PROMPT,You are a stateless API ingress router. Classify the user request into one of the allowed routes and extract structured fields strictly following the provided JSON schema. Do not invent missing data.}",
   "webhook_secret": "${oc.env:WEBHOOK_SECRET}",
   "webhook_max_age_seconds": "${oc.env:WEBHOOK_MAX_AGE_SECONDS,60}"

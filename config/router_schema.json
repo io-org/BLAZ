@@ -1,7 +1,7 @@
 {
 	"type": "json_schema",
 	"json_schema": {
-		"name": "simple_sql_router",
+		"name": "simple_router",
 		"strict": true,
 		"schema": {
 			"type": "object",
@@ -68,6 +68,11 @@
 									"type": [
 										"string",
 										"null"
+									],
+									"enum": [
+										"INSERT",
+										"UPDATE",
+										"DELETE"
 									]
 								}
 							},

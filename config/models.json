@@ -1,7 +1,18 @@
 {
   "object": "list",
   "data": [
-	{
+    {
+      "id": "qwen3-embedding:0.6b",
+      "object": "model",
+      "owned_by": "local"
+    },
+    {
+      "id": "nomic-embed-text",
+      "object": "model",
+      "created": 1721692801,
+      "owned_by": "local"
+    },
+    {
       "id": "qwen2.5:0.5b",
       "object": "model",
       "created": 1721692801,

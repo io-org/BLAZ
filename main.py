@@ -1,10 +1,13 @@
+import copy
 import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import time
 import uuid
+from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -44,6 +47,16 @@ SYSTEM_PROMPT: str = APP_CONFIG["router_system_prompt"]
 WEBHOOK_SECRET: str = APP_CONFIG["webhook_secret"]
 WEBHOOK_MAX_AGE_SECONDS: int = int(APP_CONFIG["webhook_max_age_seconds"])
 
+# Semantic Router Config
+SEMANTIC_ROUTER_ENABLED: bool = bool(APP_CONFIG.get("semantic_router_enabled", False))
+SEMANTIC_ROUTER_THRESHOLD: float = float(
+    APP_CONFIG.get("semantic_router_threshold", 0.85)
+)
+SEMANTIC_ROUTER_MODEL: Optional[str] = APP_CONFIG.get("semantic_router_model_id")
+INTENT_SAMPLES_PATH: str = APP_CONFIG.get(
+    "intent_samples_path", "config/intent_samples.json"
+)
+
 # ---------------------------------------------------------------------------
 # Logging & Base Application Config
 # ---------------------------------------------------------------------------
@@ -54,10 +67,11 @@ logging.basicConfig(
 logger = logging.getLogger("rag-proxy")
 
 # ---------------------------------------------------------------------------
-# In-Memory Storage (Replace with Redis in production)
-# Keyed by "{session_id}::{auth_scope}" so multiple auth portals don't collide
+# In-Memory Storage
 # ---------------------------------------------------------------------------
 SESSION_TOKEN_STORE: Dict[str, Dict[str, Any]] = {}
+# Maps route_name -> List of L2-normalized embedding vectors
+SEMANTIC_INTENT_VECTORS: Dict[str, List[List[float]]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -71,16 +85,6 @@ class AuthWebhookPayload(BaseModel):
     route: Optional[str] = None
     authenticator: Optional[str] = None
 
-
-app = FastAPI(title="Enterprise OpenAI-Compatible RAG Proxy")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-    allow_credentials=True,
-)
 
 # ---------------------------------------------------------------------------
 # Ingress Routing Configuration & Multi-Provider Resolution
@@ -96,6 +100,16 @@ if ROUTER_MODEL not in ALLOWED_MODEL_IDS:
     raise ValueError(
         f"router_model_id '{ROUTER_MODEL}' from config/config.json is not defined in config/models.json"
     )
+
+if SEMANTIC_ROUTER_ENABLED:
+    if not SEMANTIC_ROUTER_MODEL:
+        raise ValueError(
+            "semantic_router_enabled is True, but 'semantic_router_model_id' is missing in config/config.json"
+        )
+    if SEMANTIC_ROUTER_MODEL not in ALLOWED_MODEL_IDS:
+        raise ValueError(
+            f"semantic_router_model_id '{SEMANTIC_ROUTER_MODEL}' is not defined in config/models.json"
+        )
 
 # Map each model_id -> {"url": ..., "headers": ...} based on its 'owned_by' provider
 MODEL_PROVIDERS: Dict[str, Dict[str, Any]] = {}
@@ -123,6 +137,169 @@ for m in MODELS_LIST_RESPONSE.get("data", []):
         "headers": headers,
     }
 
+
+def get_provider_target(model: str) -> Tuple[str, Dict[str, str]]:
+    """Resolves the upstream chat completions URL and auth headers for a given model."""
+    target = MODEL_PROVIDERS[model]
+    return target["url"], target["headers"]
+
+
+def get_embedding_target(model: str) -> Tuple[str, Dict[str, str]]:
+    """Resolves the OpenAI-compatible /v1/embeddings URL and auth headers for a given model."""
+    target = MODEL_PROVIDERS[model]
+    chat_url: str = target["url"]
+    if chat_url.endswith("/chat/completions"):
+        embed_url = chat_url[: -len("/chat/completions")] + "/embeddings"
+    else:
+        parsed = urlparse(chat_url)
+        embed_url = urlunparse(parsed._replace(path="/v1/embeddings"))
+    return embed_url, target["headers"]
+
+
+# ---------------------------------------------------------------------------
+# Semantic Router Embedding & Filtering Helpers
+# ---------------------------------------------------------------------------
+def _normalize_vector(vec: List[float]) -> List[float]:
+    norm = math.sqrt(sum(x * x for x in vec))
+    if norm == 0.0:
+        return vec
+    return [x / norm for x in vec]
+
+
+def _cosine_similarity(norm_vec_a: List[float], norm_vec_b: List[float]) -> float:
+    """Dot product of two L2-normalized vectors equals cosine similarity."""
+    return sum(a * b for a, b in zip(norm_vec_a, norm_vec_b))
+
+
+async def compute_embeddings(texts: List[str], model: str) -> List[List[float]]:
+    """Calls the OpenAI-compatible /v1/embeddings endpoint and returns normalized vectors."""
+    if not texts:
+        return []
+    embed_url, headers = get_embedding_target(model)
+    payload = {"model": model, "input": texts}
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.post(embed_url, json=payload, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+
+    sorted_items = sorted(data.get("data", []), key=lambda item: item["index"])
+    return [_normalize_vector(item["embedding"]) for item in sorted_items]
+
+
+async def initialize_semantic_router() -> None:
+    """Loads intent samples and populates SEMANTIC_INTENT_VECTORS in memory at startup."""
+    if not SEMANTIC_ROUTER_ENABLED or not SEMANTIC_ROUTER_MODEL:
+        logger.info("Semantic router is disabled.")
+        return
+
+    intent_samples: Dict[str, List[str]] = load_config_json(INTENT_SAMPLES_PATH)
+    SEMANTIC_INTENT_VECTORS.clear()
+
+    total_samples = 0
+    for route, samples in intent_samples.items():
+        if not samples:
+            continue
+        vectors = await compute_embeddings(samples, SEMANTIC_ROUTER_MODEL)
+        SEMANTIC_INTENT_VECTORS[route] = vectors
+        total_samples += len(vectors)
+
+    logger.info(
+        "Semantic router initialized: model=%s threshold=%.2f routes=%d total_samples=%d",
+        SEMANTIC_ROUTER_MODEL,
+        SEMANTIC_ROUTER_THRESHOLD,
+        len(SEMANTIC_INTENT_VECTORS),
+        total_samples,
+    )
+
+
+async def filter_router_schema(user_text: str) -> Dict[str, Any]:
+    """
+    Compares user_text embedding against stored sample embeddings.
+    If one or more routes meet or exceed SEMANTIC_ROUTER_THRESHOLD, removes all
+    low-matched entries from decision.anyOf in the JSON Schema.
+    """
+    if (
+        not SEMANTIC_ROUTER_ENABLED
+        or not SEMANTIC_ROUTER_MODEL
+        or not SEMANTIC_INTENT_VECTORS
+        or not user_text.strip()
+    ):
+        return ROUTER_RESPONSE_FORMAT
+
+    try:
+        query_vecs = await compute_embeddings([user_text], SEMANTIC_ROUTER_MODEL)
+        if not query_vecs:
+            return ROUTER_RESPONSE_FORMAT
+        query_vec = query_vecs[0]
+    except Exception as exc:
+        logger.warning(
+            "Semantic embedding failed (%s); falling back to full router schema.", exc
+        )
+        return ROUTER_RESPONSE_FORMAT
+
+    matched_routes: Set[str] = set()
+    route_scores: Dict[str, float] = {}
+
+    for route, sample_vecs in SEMANTIC_INTENT_VECTORS.items():
+        max_sim = max(_cosine_similarity(query_vec, s_vec) for s_vec in sample_vecs)
+        route_scores[route] = round(max_sim, 4)
+        if max_sim >= SEMANTIC_ROUTER_THRESHOLD:
+            matched_routes.add(route)
+
+    logger.info(
+        "Semantic router scores=%s | threshold=%.2f | matched_routes=%s",
+        route_scores,
+        SEMANTIC_ROUTER_THRESHOLD,
+        list(matched_routes),
+    )
+
+    if not matched_routes:
+        return ROUTER_RESPONSE_FORMAT
+
+    filtered_format = copy.deepcopy(ROUTER_RESPONSE_FORMAT)
+    any_of_list: List[Dict[str, Any]] = (
+        filtered_format.get("json_schema", {})
+        .get("schema", {})
+        .get("properties", {})
+        .get("decision", {})
+        .get("anyOf", [])
+    )
+
+    pruned_any_of = []
+    for option in any_of_list:
+        route_enum = (
+            option.get("properties", {}).get("route", {}).get("enum", [])
+        )
+        if any(r in matched_routes for r in route_enum):
+            pruned_any_of.append(option)
+
+    if pruned_any_of:
+        filtered_format["json_schema"]["schema"]["properties"]["decision"][
+            "anyOf"
+        ] = pruned_any_of
+
+    return filtered_format
+
+
+# ---------------------------------------------------------------------------
+# FastAPI Lifespan & App Setup
+# ---------------------------------------------------------------------------
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await initialize_semantic_router()
+    yield
+
+
+app = FastAPI(title="Enterprise OpenAI-Compatible RAG Proxy", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+    allow_credentials=True,
+)
+
 # Derive route -> login URL mapping from SERVICES_MAP and AUTHENTICATORS
 AUTH_REQUIRED_ROUTES: Dict[str, str] = {}
 for route, cfg in SERVICES_MAP.items():
@@ -146,23 +323,17 @@ for route, cfg in SERVICES_MAP.items():
         ROUTE_TO_WEBHOOK[route] = SERVICES[service_name]
 
 
-def build_router_system_prompt() -> str:
+def build_router_system_prompt(allowed_routes: Optional[Set[str]] = None) -> str:
     """Builds a clean stateless system prompt with route-to-service mappings (excluding '@bot')."""
     route_descriptions = {
         route: (cfg.get("service") or "direct_llm")
         for route, cfg in SERVICES_MAP.items()
-        if route != "@bot"
+        if route != "@bot" and (allowed_routes is None or route in allowed_routes)
     }
     return (
         f"{SYSTEM_PROMPT.strip()}\n"
         f"Available Routes Mapping: {json.dumps(route_descriptions)}"
     )
-
-
-def get_provider_target(model: str) -> Tuple[str, Dict[str, str]]:
-    """Resolves the upstream URL and auth headers for a given model."""
-    target = MODEL_PROVIDERS[model]
-    return target["url"], target["headers"]
 
 
 # ---------------------------------------------------------------------------
@@ -591,16 +762,33 @@ async def openai_chat_completions(
         }
     else:
         router_url, router_headers = get_provider_target(ROUTER_MODEL)
-        system_prompt = build_router_system_prompt()
+        user_query = last_content if isinstance(last_content, str) else ""
+        active_response_format = await filter_router_schema(user_query)
+
+        # Extract the remaining active routes from the filtered schema to keep the system prompt aligned
+        active_any_of = (
+            active_response_format.get("json_schema", {})
+            .get("schema", {})
+            .get("properties", {})
+            .get("decision", {})
+            .get("anyOf", [])
+        )
+        allowed_routes = {
+            r
+            for opt in active_any_of
+            for r in opt.get("properties", {}).get("route", {}).get("enum", [])
+        }
+
+        system_prompt = build_router_system_prompt(allowed_routes or None)
         augmented_messages = [{"role": "system", "content": system_prompt}, *messages]
         forward_payload = {
             **body,
             "model": ROUTER_MODEL,
             "messages": augmented_messages,
             "stream": False,
-            "response_format": ROUTER_RESPONSE_FORMAT,
+            "response_format": active_response_format,
         }
-
+        
         async with httpx.AsyncClient(timeout=120.0) as client:
             llm_provider_resp = await client.post(
                 router_url, json=forward_payload, headers=router_headers

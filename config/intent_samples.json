@@ -1,0 +1,41 @@
+{
+  "sales": [
+    "Total sales 1000",
+    "How much were sales in the 3rd quarter?",
+    "Why were my sales so high this month?",
+    "What is our total revenue for Q4?",
+    "Compare this month's sales performance to last year.",
+    "Why did sales drop last week?",
+    "Give me a summary of our monthly sales totals."
+  ],
+  "command": [
+    "Restart the background worker.",
+    "Run the daily synchronization job.",
+    "Clear the system cache.",
+    "Export the current system logs.",
+    "Trigger the backup command now."
+  ],
+  "sql_read": [
+    "Show me the last 20 orders.",
+    "Find all customers from New York.",
+    "List products that are currently out of stock.",
+    "Get the email address for customer ID 1045.",
+    "How many orders were placed today?",
+    "Show me all products priced over 100 dollars."
+  ],
+  "sql_write": [
+    "I want to delete records from the orders table.",
+    "Remove customer with ID 502.",
+    "Update the price of product ID 88 to 49.99.",
+    "Insert a new customer named John Doe.",
+    "Change the status of order 9012 to shipped.",
+    "Delete all cancelled orders from last year."
+  ],
+  "general_chat": [
+    "Hello, how are you?",
+    "What can you help me with?",
+    "Thanks for your help!",
+    "Who built this system?",
+    "Can you explain how this assistant works?"
+  ]
+}
